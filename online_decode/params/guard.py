@@ -95,10 +95,15 @@ class Guard:
         所以元数据退化为可选（缺省 planner_judgement + ref=model:xmp），而不是直接拒。
         这样"模型交 XMP"不会因为缺注释而全盘失败，但字段名错、值越界照样拦得住。
         """
-        notes = notes or {}
+        if not isinstance(notes, dict):
+            notes = {}
         adjustments: list[dict[str, Any]] = []
         for key, value in (values or {}).items():
-            meta = notes.get(key) or {}
+            meta = notes.get(key)
+            if not isinstance(meta, dict):
+                # 契约只要求 param_notes 是对象，没限制值必须是对象；模型给字符串时
+                # 当成理由，而不是让 .get 抛 AttributeError 中断整轮。
+                meta = {"reason": str(meta)} if meta else {}
             adjustments.append({
                 "key": key,
                 "value": value,

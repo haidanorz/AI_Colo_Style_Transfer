@@ -101,9 +101,33 @@ def profile_submit(build_root: str, submissions: list[dict], replace: bool = Fal
 
 @mcp.tool()
 def profile_finalize(build_root: str) -> str:
-    """收口：对已提交的分析做分桶、训练/留出划分，写 manifest/report，并锁定构建。"""
+    """收口：分桶、划分、写 manifest/report，并聚合 profile.json / global_signature.json。"""
     try:
-        return _dump(finalize_build(build_root))
+        result = finalize_build(build_root)
+        from .profile_compose import compose
+
+        composed = compose(build_root)
+        if composed.get("blocked"):
+            composed = compose(build_root, allow_underfilled=True)
+            result.setdefault("warnings", []).append(
+                "分析覆盖不足，已按 allow_underfilled 生成 draft 档案"
+            )
+        profile = composed.get("profile") or {}
+        signature = composed.get("global_signature") or {}
+        if not (profile.get("buckets") or signature.get("parameters")):
+            submitted = int((result.get("counts") or {}).get("normalized") or 0)
+            if 0 < submitted <= 20:
+                composed = compose(build_root, small_sample=True, allow_underfilled=True)
+                result.setdefault("warnings", []).append(
+                    f"小样本模式：{submitted} 张全部归入 small_sample 单桶（pilot 全局基线）"
+                )
+        result["compose"] = {
+            "shape": profile.get("profile_shape"),
+            "parameters": len(signature.get("parameters") or {}),
+            "buckets": sorted((profile.get("buckets") or {}).keys()),
+            "small_sample": bool(profile.get("small_sample")),
+        }
+        return _dump(result)
     except Exception as exc:
         return _error(exc)
 

@@ -174,6 +174,21 @@ buckets/index.json        # 各桶 profile_hash 索引
 当前状态语义：档案 `status=draft`；桶参数逐项 `published / neutral / wide_dispersion / withheld`；
 `application_ready=false`。
 
+### 小样本单桶（`--small-sample`）
+
+正常聚合没有形成任何桶、且已提交 ≤ 20 张时，可以改用单桶模式：
+
+```bash
+python -m offline_profile.profile_compose "profile_build/demo_small" --small-sample
+```
+
+- 全部已提交图片进入 `small_sample` 一个桶，不再按场景拆分；
+- 全局基线由这个单桶给出，`cross_scene_invariant=false`、`evidence_scope=single_bucket`；
+- 解码时任何场景都匹配不到桶，走 global 回退；
+- 它只是 pilot 倾向，样本足够后应重新按场景建档。
+
+MCP 的 `profile_finalize` 与工作台的收口在「无桶且 ≤ 20 张」时会自动回退到该模式。
+
 `cv_eval`（10 折，默认）逐桶逐参数给出 out-of-fold 的 `mae_global_only`、
 `mae_bucket_only`、`relative_improvement` 与 Bootstrap 90% 区间。命中全局参数的
 对比基线是 global，其余参数的基线是**跨桶池化中位数**（`baseline_kind=pooled`）；

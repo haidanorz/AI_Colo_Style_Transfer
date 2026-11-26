@@ -11,7 +11,7 @@ Python 校验并收口**。
 | `profile_start(input_dir, build_root, limit=0, overwrite=false)` | 校验输入、冻结配置、生成任务与逐图 prompt |
 | `profile_tasks(build_root, status="open", limit=3)` | 取任务（含预览路径、prompt 路径、fingerprint），单次最多 10 个 |
 | `profile_submit(build_root, submissions, replace=false)` | 提交 1～10 份分析 JSON，逐条校验并落盘 |
-| `profile_finalize(build_root)` | 分桶、10 折划分、写 manifest/report，锁定构建 |
+| `profile_finalize(build_root)` | 分桶、10 折划分、写 manifest/report，并聚合 `profile.json` / `global_signature.json`，锁定构建 |
 | `profile_status(build_root)` | 查看计数与状态 |
 
 构建目录新增：
@@ -26,6 +26,8 @@ build_root/
 ├── assignments.jsonl
 ├── evaluation_split.json
 ├── manifest.jsonl
+├── profile.json                # 收口时聚合（没有桶且 ≤20 张时是 small_sample 单桶）
+├── global_signature.json
 └── run_report.json
 ```
 
@@ -46,7 +48,9 @@ agent 会：
 3. 读 prompt 文件、打开预览图，生成分析；
 4. `profile_submit(build_root, [{"image_id": ..., "analysis": {...}}])`；
 5. 重复 2–4，直到 `profile_tasks` 返回 `remaining=0`；
-6. `profile_finalize(build_root)`，再运行 `python -m offline_profile verify --build-root ...`。
+6. `profile_finalize(build_root)`：分桶、划分并聚合档案；若没有任何桶且提交 ≤ 20 张，
+   会自动生成 `small_sample` 单桶 pilot 并在结果里带 warning。之后可运行
+   `python -m offline_profile verify --build-root ...`。
 
 ## 3. 提交的 JSON 长什么样
 

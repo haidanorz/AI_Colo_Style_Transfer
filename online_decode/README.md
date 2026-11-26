@@ -25,6 +25,9 @@
 > 生效值写进 `session.json` 与 `decode_report.json`，报告里的 `source=derived` 记录这一推导。
 > 长预算档的「连续两轮无改善才停」已在 `eval/selector.py` 实现并有测试固定。
 > 强制轮次内 `plan.stop=true` 被解释为「保持上轮参数再验证一次」，而不是跳过该轮。
+> 需要固定轮数时，把 `min_rounds` 设为与 `max_rounds` 相同：第 N 轮之前只接受 `abort`，
+> 其他停止理由一律忽略，跑满后再选最佳轮。工作台的「轮数」就是这种用法；
+> 命令行 `run` 不显式给 `min_rounds` 时仍按默认值 2 推导早停。
 
 ---
 
@@ -43,7 +46,7 @@
 先跑 `decode_capabilities` 确认插件就绪，再按任务编排推进：
 
 ```
-decode_start(photo, max_rounds=5)
+decode_start(photo, max_rounds=5, min_rounds=2)
    → decode_next()            取任务包（含图片路径 / 指标 / 历史）
    → 用宿主的读图能力看 original / current 预览
    → decode_submit(key, 响应)  回传结构化判断
@@ -129,7 +132,7 @@ online_decode/
 ├── tools/record_golden.py 录制 / 比对回归轨迹
 ├── data/                fields_manifest.json（产物，勿手改）
 │   └── parameter_knowledge.json  参数语义知识（手写，含原文引用；改后重算哈希）
-└── tests/               144 项 + golden/cases.json + smoke_stdio.py，无需 Lightroom
+└── tests/               146 项 + golden/cases.json + smoke_stdio.py，无需 Lightroom
 ```
 
 依赖方向单向：`session → (fingerprint | params | feedback | eval | report) → errors`。
@@ -232,7 +235,7 @@ sessions/<session_id>/
 python -m unittest discover -s online_decode/tests -t .
 ```
 
-144 项，覆盖：配置越界、守卫七道闸、温度 shift 锚定、桶判定与回退、XMP 解析与拒绝、
+146 项，覆盖：配置越界、守卫七道闸、温度 shift 锚定、桶判定与回退、XMP 解析与拒绝、
 预览哈希漂移、评价不可核验、首轮全拒、单轮无改善早停、5 轮预算、agent 文件交换超时、契约 schema、中断续跑、Golden 回放、MCP 工具链、mock 视觉 API、参数知识层的字段名与可写性一致性。
 
 **故意复现的两个坑**（真机上出现过）：

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>调色工作台</title>
+  <script>
+    try {
+      var t = localStorage.getItem("colorui.theme");
+      if (t && t !== "auto") document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="app">
+    <div class="boot">正在载入本地数据…</div>
+  </div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

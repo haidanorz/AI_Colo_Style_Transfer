@@ -34,6 +34,8 @@ from .version import PROFILE_SCHEMA_VERSION
 
 CONF_MIN_DEFAULT = 0.30
 CORE_FULL_MIN = 8
+SMALL_SAMPLE_MAX = 20
+SMALL_BUCKET_ID = "small_sample"
 STABLE_N_VALID = 5
 STABLE_SUPPORT = 0.50
 STABLE_CONSISTENCY = 0.60
@@ -778,7 +780,8 @@ def build_bucket_parameters(
     return out
 
 
-def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = False) -> dict:
+def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = False,
+            small_sample: bool = False) -> dict:
     cfg_payload = _read_json(os.path.join(build_root, "config.resolved.json"))
     cfg = cfg_payload.get("config", cfg_payload)
     registry = _read_json(os.path.join(os.path.dirname(__file__), "schema", "parameters.json"))
@@ -804,7 +807,7 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
     coverage = analysis_coverage(analyses, cfg)
     if write:
         _write_json(os.path.join(build_root, "qa", "analysis_coverage.json"), coverage)
-    if not coverage["passed"] and not allow_underfilled:
+    if not coverage["passed"] and not (allow_underfilled or small_sample):
         return {
             "blocked": True,
             "analysis_coverage": coverage,
@@ -814,15 +817,20 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
             "bucket_deltas": {},
         }
 
-    bucket_members = {
-        item["bucket_id"]: {"train": [], "holdout": []}
-        for item in assignments
-        if item["level"] == "core" and item.get("bucket_id")
-    }
-    for bucket, info in split.get("buckets", {}).items():
-        if bucket in bucket_members:
-            bucket_members[bucket]["train"] = list(info.get("train", []))
-            bucket_members[bucket]["holdout"] = list(info.get("holdout", []))
+    if small_sample and analyses:
+        # 小样本：不再按场景分桶，全部已提交图片作为一个 small_sample 桶；
+        # 没有 holdout（样本本来就少），全局基线由这个单桶给出，解码时走 global 回退。
+        bucket_members = {SMALL_BUCKET_ID: {"train": sorted(analyses), "holdout": []}}
+    else:
+        bucket_members = {
+            item["bucket_id"]: {"train": [], "holdout": []}
+            for item in assignments
+            if item["level"] == "core" and item.get("bucket_id")
+        }
+        for bucket, info in split.get("buckets", {}).items():
+            if bucket in bucket_members:
+                bucket_members[bucket]["train"] = list(info.get("train", []))
+                bucket_members[bucket]["holdout"] = list(info.get("holdout", []))
 
     # ---- 桶内统计（训练侧 core）
     stats: dict[str, dict] = {}
@@ -859,7 +867,8 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
         if not contributors:
             insufficient.append({"key": key, "reason": "no_stable_bucket"})
             continue
-        if len(contributors) < GLOBAL_MIN_BUCKETS:
+        single_bucket_small = small_sample and len(contributors) == 1
+        if len(contributors) < GLOBAL_MIN_BUCKETS and not single_bucket_small:
             # 只有一个桶稳定：不能据此发布全局基线，否则另一桶会被迫套用错误零点。
             only_bucket, only_info, _, _ = contributors[0]
             insufficient.append(
@@ -874,30 +883,42 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
             )
             continue
 
-        pairs = [(info["central"], reliability) for _, info, reliability, _ in contributors]
-        central = circular_median(pairs) if spec["kind"] == "circular" else weighted_median(pairs)
+        if single_bucket_small:
+            # 小样本单桶：只能给 pilot 全局基线，不能声称跨场景不变。
+            _, only_info, reliability, _ = contributors[0]
+            pairs = [(only_info["central"], reliability)]
+            central = only_info["central"]
+            global_class = only_info["dominant_class"]
+            sign_agreement = 1.0
+            weighted_consistency = round(only_info["consistency"], 4)
+            centers = [only_info["central"]]
+            band = float(spec.get("practical_zero_band", 0.0))
+            spread = 0.0
+            reasons = ["single_bucket_small_sample"]
+        else:
+            pairs = [(info["central"], reliability) for _, info, reliability, _ in contributors]
+            central = circular_median(pairs) if spec["kind"] == "circular" else weighted_median(pairs)
 
-        # 桶级优势方向投票
-        vote: dict[str, float] = {}
-        for _, info, reliability, _ in contributors:
-            vote[info["dominant_class"]] = vote.get(info["dominant_class"], 0.0) + reliability
-        global_class = max(vote.items(), key=lambda kv: kv[1])[0]
-        sign_agreement = round(
-            sum(reliability for _, info, reliability, _ in contributors if info["dominant_class"] == global_class)
-            / sum(reliability for _, _, reliability, _ in contributors),
-            4,
-        )
+            # 桶级优势方向投票
+            vote: dict[str, float] = {}
+            for _, info, reliability, _ in contributors:
+                vote[info["dominant_class"]] = vote.get(info["dominant_class"], 0.0) + reliability
+            global_class = max(vote.items(), key=lambda kv: kv[1])[0]
+            sign_agreement = round(
+                sum(reliability for _, info, reliability, _ in contributors if info["dominant_class"] == global_class)
+                / sum(reliability for _, _, reliability, _ in contributors),
+                4,
+            )
 
-        total_weight = sum(reliability for _, _, reliability, _ in contributors)
-        weighted_consistency = round(
-            sum(info["consistency"] * reliability for _, info, reliability, _ in contributors) / total_weight, 4
-        )
+            total_weight = sum(reliability for _, _, reliability, _ in contributors)
+            weighted_consistency = round(
+                sum(info["consistency"] * reliability for _, info, reliability, _ in contributors) / total_weight, 4
+            )
 
-        centers = [info["central"] for _, info, _, _ in contributors]
-        band = float(spec.get("practical_zero_band", 0.0))
-        spread = round(max(centers) - min(centers), 4)
-
-        reasons = []
+            centers = [info["central"] for _, info, _, _ in contributors]
+            band = float(spec.get("practical_zero_band", 0.0))
+            spread = round(max(centers) - min(centers), 4)
+            reasons = []
         if sign_agreement < GLOBAL_SIGN_AGREEMENT:
             reasons.append("cross_bucket_direction_disagreement")
         if weighted_consistency < GLOBAL_WEIGHTED_CONSISTENCY:
@@ -957,7 +978,13 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
         "invariant_parameters": [k for k, v in global_params.items() if v["cross_scene_invariant"]],
         "scene_dependent_parameters": [k for k, v in global_params.items() if not v["cross_scene_invariant"]],
         "weighted_median_rule": "midpoint_on_exact_half_weight",
-        "single_bucket_policy": "single_bucket_evidence_never_publishes_global_or_delta",
+        "single_bucket_policy": (
+            "small_sample_single_bucket: global baseline is pilot, no cross-scene invariance"
+            if small_sample
+            else "single_bucket_evidence_never_publishes_global_or_delta"
+        ),
+        "small_sample": bool(small_sample),
+        "small_sample_policy": "all_images_single_bucket" if small_sample else None,
         "baseline_note": (
             "每个参数都有全局基线 central，作为桶增量的零点；"
             "cross_scene_invariant=false 表示该参数强度随场景变化，"
@@ -1130,7 +1157,7 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
         )
 
     diagnostic_cv: dict[str, dict] = {}
-    if split.get("validation_mode", "holdout") == "kfold":
+    if split.get("validation_mode", "holdout") == "kfold" and not small_sample:
         diagnostic_cv = _diagnostic_validate(
             analyses=analyses,
             assignments=assignments,
@@ -1174,6 +1201,8 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
         ),
         "validation_scope": split.get("validation_scope"),
         "application_ready": False,
+        "small_sample": bool(small_sample),
+        "small_sample_policy": "all_images_single_bucket" if small_sample else None,
         "input_fingerprint": input_fingerprint,
         "config_hash": config_hash,
         "response_set_hash": response_set_hash,
@@ -1185,6 +1214,7 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
             "invariant_parameters": len(global_signature["invariant_parameters"]),
             "scene_dependent_parameters": len(global_signature["scene_dependent_parameters"]),
             "insufficient_parameters": len(insufficient),
+            "small_sample": bool(small_sample),
         },
         "global_signature": {
             "file": "global_signature.json",
@@ -1274,10 +1304,11 @@ def compose(build_root: str, *, write: bool = True, allow_underfilled: bool = Fa
 def main(argv: list[str]) -> int:
     args = [item for item in argv[1:] if not item.startswith("--")]
     allow = "--allow-underfilled" in argv[1:]
+    small = "--small-sample" in argv[1:]
     if len(args) != 1:
-        print("usage: python -m offline_profile.profile_compose <build_root> [--allow-underfilled]")
+        print("usage: python -m offline_profile.profile_compose <build_root> [--allow-underfilled] [--small-sample]")
         return 2
-    result = compose(args[0], allow_underfilled=allow)
+    result = compose(args[0], allow_underfilled=allow, small_sample=small)
     if result.get("blocked"):
         coverage = result["analysis_coverage"]
         print("analysis coverage blocked:")

@@ -232,15 +232,18 @@ def decode_start(
     mcp_repo: str = "",
     max_rounds: int = 5,
     intent: str = "",
+    min_rounds: int = 0,
 ) -> str:
     """启动一次单图会话（后台线程跑完整算法），立即返回 session_id。
 
     之后反复调用 decode_next → 看图 → decode_submit，直到 decode_status 显示完成。
     photo 必须是已在 Lightroom catalog 里的照片路径；workspace 必须是 ASCII 路径。
+    min_rounds 与 max_rounds 相同即固定跑满，不允许模型提前收尾。
     """
     try:
         cfg = Config(
             max_rounds=max_rounds,
+            min_rounds=(min_rounds or None),
             driver="queue",
             workspace=Path(workspace or DEFAULT_WORKSPACE),
             mcp_repo=mcp_repo or DEFAULT_MCP_REPO,
@@ -266,6 +269,7 @@ def decode_start(
             "ok": True,
             "session_id": session_id,
             "max_rounds": cfg.max_rounds,
+            "min_rounds": cfg.effective_min_rounds,
             "workspace": str(cfg.workspace),
             "next": "调用 decode_next(session_id) 取第一个任务包，再用 decode_contract 查响应格式",
         })

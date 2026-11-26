@@ -105,6 +105,16 @@ class GuardFromXmpTest(unittest.TestCase):
         self.assertFalse(ledger.rejected)
         self.assertTrue(ledger.warnings)
 
+    def test_string_note_is_treated_as_reason(self):
+        ledger = self.build('   crs:Clarity2012="9"\n', notes={"Clarity2012": "补一点清晰度"})
+        self.assertEqual(ledger.values["Clarity2012"], 9)
+        entry = next(item for item in ledger.entries if item.sdk == "Clarity2012")
+        self.assertEqual(entry.reason, "补一点清晰度")
+
+    def test_notes_not_a_dict_does_not_crash(self):
+        ledger = self.build('   crs:Clarity2012="9"\n', notes="not-a-dict")
+        self.assertEqual(ledger.values["Clarity2012"], 9)
+
     def test_temperature_from_xmp_is_absolute(self):
         ledger = self.build('   crs:Temperature="6200"\n')
         self.assertEqual(ledger.values["Temperature"], 6200)
